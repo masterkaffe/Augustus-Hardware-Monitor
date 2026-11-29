@@ -18,6 +18,7 @@ def flag(args, key, default=''):
         if arg == key and i + 1 < len(args): return args[i+1]
         if arg.startswith(key+'='): return arg.split('=',1)[1]
     return default
+errors=[]
 for path in glob.glob('/proc/[0-9]*/cmdline'):
     try:
         with open(path,'rb') as fp:
@@ -44,11 +45,17 @@ for path in glob.glob('/proc/[0-9]*/cmdline'):
                 slots=json.load(resp)
             if isinstance(slots,list):
                 for slot in slots:
-                    if slot.get('is_processing') and isinstance(slot.get('next_token'),dict):
-                        task=slot.get('id_task')
-                        decoded=slot['next_token'].get('n_decoded')
-                        slot_active=True
-                        break
+                    if not slot.get('is_processing'):
+                        continue
+                    next_token=slot.get('next_token')
+                    if isinstance(next_token,list):
+                        next_token=next((x for x in next_token if isinstance(x,dict)),{})
+                    if not isinstance(next_token,dict):
+                        next_token={}
+                    task=slot.get('id_task')
+                    decoded=next_token.get('n_decoded')
+                    slot_active=True
+                    break
         except (OSError,ValueError,TypeError,KeyError): pass
         model=flag(args,'--alias',os.path.basename(flag(args,'--model','llama.cpp')))
         print(json.dumps({'pid':pid,'port':port,'model':model[:80],
@@ -57,8 +64,11 @@ for path in glob.glob('/proc/[0-9]*/cmdline'):
             'active':counts['llamacpp:requests_processing'],
             'slot_active':slot_active,'task':task,'decoded':decoded}))
         break
-    except (OSError,ValueError,IndexError,TimeoutError): continue
-else: print('{}')
+    except (OSError,ValueError,IndexError,TimeoutError) as exc:
+        errors.append(type(exc).__name__+': '+str(exc)[:80])
+        continue
+else:
+    print(json.dumps({'error':'; '.join(errors[-2:]) if errors else 'Kein passender llama-server-Prozess gefunden'}))
 """
 
 def publish(rows):
@@ -76,16 +86,26 @@ def publish(rows):
         try: os.unlink(path)
         except FileNotFoundError: pass
 
+last_vm_check=0.0
+vm_running=False
+
 def fetch():
+    global last_vm_check,vm_running
     try:
-        vm=subprocess.run(["qm","status","108"],capture_output=True,text=True,timeout=2)
-        if "status: running" not in vm.stdout: return None
+        now=time.monotonic()
+        if now-last_vm_check > 30.0:
+            vm=subprocess.run(["qm","status","108"],capture_output=True,text=True,timeout=2)
+            vm_running="status: running" in vm.stdout
+            last_vm_check=now
+        if not vm_running: return None
         cmd=["ssh","-i",KEY,"-o","BatchMode=yes","-o","ConnectTimeout=2",
              "-o","LogLevel=ERROR",HOST,"python3 -"]
         proc=subprocess.run(cmd,input=REMOTE,capture_output=True,text=True,timeout=5)
-        if proc.returncode: return {}
+        if proc.returncode:
+            return {"error": "SSH/Remote: "+(proc.stderr.strip() or "Exit "+str(proc.returncode))[:120]}
         return json.loads(proc.stdout.strip().splitlines()[-1])
-    except (subprocess.TimeoutExpired,OSError,ValueError,IndexError): return {}
+    except (subprocess.TimeoutExpired,OSError,ValueError,IndexError) as exc:
+        return {"error": type(exc).__name__+": "+str(exc)[:120]}
 
 def main():
     previous=None
@@ -96,8 +116,9 @@ def main():
         if current is None:
             publish([("Status","VM 108 gestoppt")])
             previous=None
-        elif not current:
-            publish([("Status","Keine LLM-Metriken erreichbar")])
+        elif not current or current.get("error"):
+            publish([("Status","Keine LLM-Metriken erreichbar"),
+                     ("Diagnose",str(current.get("error","Leere Antwort"))[:110])])
             previous=None
         else:
             active=bool(current.get("active") or current.get("slot_active"))
