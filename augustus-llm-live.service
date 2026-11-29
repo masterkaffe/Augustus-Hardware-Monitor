@@ -1,0 +1,15 @@
+[Unit]
+Description=Augustus live LLM token rate sampler
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/augustus-llm-live.py
+Restart=always
+RestartSec=3s
+TimeoutStopSec=3s
+KillMode=control-group
+
+[Install]
+WantedBy=multi-user.target
