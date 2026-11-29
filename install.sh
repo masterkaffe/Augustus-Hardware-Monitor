@@ -9,7 +9,7 @@ fi
 cd "$(dirname "$0")"
 
 # Validate all shell scripts before touching the running installation.
-for script in augustus-temp augustus-temp-collect augustus-temp-update augustus-watch; do
+for script in augustus-temp augustus-temp-collect augustus-temp-update augustus-watch augustus-llm-metrics; do
     bash -n "$script"
 done
 
@@ -17,6 +17,7 @@ install -m 0755 augustus-temp /usr/local/bin/augustus-temp
 install -m 0755 augustus-temp-collect /usr/local/bin/augustus-temp-collect
 install -m 0755 augustus-watch /usr/local/bin/augustus-watch
 install -m 0755 augustus-temp-update /usr/local/sbin/augustus-temp-update
+install -m 0755 augustus-llm-metrics /usr/local/sbin/augustus-llm-metrics
 
 install -m 0644 augustus-temp-collector.service /etc/systemd/system/augustus-temp-collector.service
 install -m 0644 augustus-temp-collector.timer /etc/systemd/system/augustus-temp-collector.timer
