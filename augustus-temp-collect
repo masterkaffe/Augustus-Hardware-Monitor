@@ -451,107 +451,11 @@ if [[ "$GPU_VM" == "108" || "$GPUHOST" == "martin@192.168.10.68" ]]; then
     echo
 fi
 
-# Live LLM generation rate from llama.cpp metrics in KIPlex.
-# This reads counters only; it never submits a prompt or loads a model.
+# LLM telemetry is isolated from the hardware collector; failures cannot
+# interrupt the remaining temperatures, disk/network rates or fan readings.
 if [[ "$GPU_VM" == "108" || "$GPUHOST" == "martin@192.168.10.68" ]]; then
-    echo -e "${BOLD}LLM – KIPlex [VM 108]${RESET}"
-    LLM_STATE="$STATE_DIR/llm-tokens.state"
-    LLM_REMOTE=$(timeout -k 2s 5s ssh -i "$GPU_KEY" \
-        -o BatchMode=yes -o ConnectTimeout=2 -o LogLevel=ERROR \
-        "$GPUHOST" 'LC_ALL=C bash -s' 2>/dev/null <<'REMOTE_LLM'
-# Search only currently running llama-server processes. Never query llama-swap
-# /upstream, which could change model idle/unload behaviour.
-found=0
-while IFS= read -r cmd; do
-    case "$cmd" in
-        *llama-server*) ;;
-        *) continue ;;
-    esac
-    port=$(printf '%s\n' "$cmd" | awk '{
-        for(i=1;i<=NF;i++) {
-            if(($i=="--port" || $i=="-p") && (i+1)<=NF) {print $(i+1); exit}
-            if($i ~ /^--port=/) {split($i,a,"="); print a[2]; exit}
-        }
-    }')
-    [[ "$port" =~ ^[0-9]+$ ]] || continue
-    (( port >= 1 && port <= 65535 )) || continue
-
-    found=1
-    model=$(printf '%s\n' "$cmd" | awk '{
-        for(i=1;i<=NF;i++) {
-            if(($i=="--alias" || $i=="-a") && (i+1)<=NF) {print $(i+1); exit}
-            if(($i=="--model" || $i=="-m") && (i+1)<=NF) {print $(i+1); exit}
-        }
-    }')
-    model="${model##*/}"
-    [ -n "$model" ] || model="llama.cpp"
-
-    metrics=$(curl --connect-timeout 1 --max-time 2 -fsS \
-        "http://127.0.0.1:$port/metrics" 2>/dev/null) || continue
-
-    data=$(printf '%s\n' "$metrics" | awk '
-        /^llamacpp:tokens_predicted_total([ {]|$)/ {
-            if ($NF ~ /^[0-9]+([.][0-9]+)?$/) {tokens+=$NF; have=1}
-        }
-        /^llamacpp:requests_processing([ {]|$)/ {
-            if ($NF ~ /^[0-9]+([.][0-9]+)?$/) busy+=$NF
-        }
-        END {if(have) printf "%.0f|%.0f", tokens,busy}
-    ')
-    [ -n "$data" ] || continue
-
-    printf 'OK|%s|%s|%s\n' "$port" "$data" "$model"
-    exit 0
-done < <(ps -eo args=)
-
-if (( found )); then
-    echo 'NO_METRICS'
-else
-    echo 'NO_SERVER'
-fi
-REMOTE_LLM
-)
-    LLM_REMOTE="${LLM_REMOTE%%$'\n'*}"
-
-    if [[ "$LLM_REMOTE" == OK\|* ]]; then
-        IFS='|' read -r _ LLM_PORT LLM_TOKENS LLM_BUSY LLM_MODEL <<< "$LLM_REMOTE"
-        if [[ "$LLM_PORT" =~ ^[0-9]+$ && "$LLM_TOKENS" =~ ^[0-9]+$ ]]; then
-            printf "  %-34s %s\n" "Modell" "${LLM_MODEL:0:58}"
-            LLM_NOW=$(date +%s%3N)
-            LLM_RATE=""
-            if [[ -r "$LLM_STATE" ]]; then
-                read -r OLD_LLM_PORT OLD_LLM_TOKENS OLD_LLM_TIME < "$LLM_STATE"
-                if [[ "$OLD_LLM_PORT" == "$LLM_PORT" &&
-                      "$OLD_LLM_TOKENS" =~ ^[0-9]+$ &&
-                      "$OLD_LLM_TIME" =~ ^[0-9]+$ ]]; then
-                    DT=$((LLM_NOW - OLD_LLM_TIME))
-                    DN=$((LLM_TOKENS - OLD_LLM_TOKENS))
-                    if (( DT > 0 && DN >= 0 )); then
-                        LLM_RATE=$(awk -v n="$DN" -v t="$DT" 'BEGIN {printf "%.1f", n*1000/t}')
-                    fi
-                fi
-            fi
-            printf '%s %s %s\n' "$LLM_PORT" "$LLM_TOKENS" "$LLM_NOW" > "$LLM_STATE"
-            if [[ -z "$LLM_RATE" ]]; then
-                printf "  %-34s %s\n" "Token/s (Messintervall)" "erste Messung ..."
-            else
-                printf "  %-34s %6.1f Token/s\n" "Token/s (Messintervall)" "$LLM_RATE"
-            fi
-            if [[ "$LLM_BUSY" =~ ^[0-9]+$ ]] && (( LLM_BUSY > 0 )); then
-                printf "  %-34s %s\n" "Status" "Anfrage aktiv"
-            else
-                printf "  %-34s %s\n" "Status" "Bereit / keine Anfrage"
-            fi
-        else
-            echo -e "  ${YELLOW}LLM-Metriken ungültig${RESET}"
-        fi
-    elif [[ "$LLM_REMOTE" == "NO_METRICS" ]]; then
-        echo -e "  ${YELLOW}Token/s nicht verfügbar: llama.cpp --metrics prüfen${RESET}"
-    elif [[ "$LLM_REMOTE" == "NO_SERVER" ]]; then
-        echo "  Kein llama.cpp-Modell geladen"
-    else
-        echo -e "  ${YELLOW}LLM-Abfrage nicht erreichbar${RESET}"
-    fi
+    /usr/local/sbin/augustus-llm-metrics "$GPUHOST" "$GPU_KEY" "$STATE_DIR" ||
+        echo "  LLM-Abfrage nicht verfügbar"
     echo
 fi
 
