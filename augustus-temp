@@ -17,7 +17,21 @@ if [[ ! -s "$CACHE" || ! -r "$CACHE" ]]; then
     exit 1
 fi
 
-cat "$CACHE"
+# Merge the slower hardware snapshot with the independently refreshed
+# live LLM values; never query the VM from an individual terminal.
+LIVE="/run/augustus-temp/llm-live"
+if [[ -s "$LIVE" ]]; then
+    awk -v llm="$LIVE" '
+        /^NVMe$/ && !inserted {
+            while ((getline line < llm) > 0) print line
+            close(llm)
+            inserted=1
+        }
+        {print}
+    ' "$CACHE"
+else
+    cat "$CACHE"
+fi
 
 timestamp=$(stat -c %Y "$CACHE" 2>/dev/null) || exit 0
 now=$(date +%s)
