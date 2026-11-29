@@ -18,6 +18,7 @@ while IFS= read -r line; do
         *'/llama-server '*|*' llama-server '*) ;;
         *) continue ;;
     esac
+    line="${line#"${line%%[![:space:]]*}"}"
     pid=${line%% *}
     cmd=${line#* }
     port=$(printf '%s\n' "$cmd" | awk '{for(i=1;i<=NF;i++) {if($i=="--port" && (i+1)<=NF) {print $(i+1);exit}; if($i ~ /^--port=/) {split($i,a,"=");print a[2];exit}}}')
