@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""Single central read-only live LLM sampler (approximately once per second)."""
+import json
+import os
+import pathlib
+import subprocess
+import tempfile
+import time
+
+ROOT = pathlib.Path("/run/augustus-temp")
+DEST = ROOT / "llm-live"
+HOST = os.environ.get("AUGUSTUS_LLM_HOST", "martin@192.168.10.68")
+KEY = os.environ.get("AUGUSTUS_LLM_KEY", "/root/.ssh/augustus-gpu-monitor")
+REMOTE = r"""
+import glob, json, os, urllib.request
+def flag(args, key, default=''):
+    for i, arg in enumerate(args):
+        if arg == key and i + 1 < len(args): return args[i+1]
+        if arg.startswith(key+'='): return arg.split('=',1)[1]
+    return default
+for path in glob.glob('/proc/[0-9]*/cmdline'):
+    try:
+        with open(path,'rb') as fp:
+            args=[a.decode('utf8','replace') for a in fp.read().split(b'\x00') if a]
+        if not args or os.path.basename(args[0]) != 'llama-server': continue
+        pid=int(path.split('/')[2])
+        port=int(flag(args,'--port',flag(args,'-p','8080')))
+        if not 1 <= port <= 65535: continue
+        base='http://127.0.0.1:%d' % port
+        with urllib.request.urlopen(base+'/metrics',timeout=1.5) as resp:
+            raw=resp.read(131072).decode('utf8','replace')
+        counts={'llamacpp:tokens_predicted_total':None,
+                'llamacpp:prompt_tokens_total':None,
+                'llamacpp:requests_processing':None}
+        for line in raw.splitlines():
+            bits=line.split()
+            if len(bits)==2 and bits[0] in counts:
+                try: counts[bits[0]]=float(bits[1])
+                except ValueError: pass
+        if counts['llamacpp:tokens_predicted_total'] is None: continue
+        task=None; decoded=None; slot_active=False
+        try:
+            with urllib.request.urlopen(base+'/slots',timeout=1.5) as resp:
+                slots=json.load(resp)
+            if isinstance(slots,list):
+                for slot in slots:
+                    if slot.get('is_processing') and isinstance(slot.get('next_token'),dict):
+                        task=slot.get('id_task')
+                        decoded=slot['next_token'].get('n_decoded')
+                        slot_active=True
+                        break
+        except (OSError,ValueError,TypeError,KeyError): pass
+        model=flag(args,'--alias',os.path.basename(flag(args,'--model','llama.cpp')))
+        print(json.dumps({'pid':pid,'port':port,'model':model[:80],
+            'gen':counts['llamacpp:tokens_predicted_total'],
+            'prompt':counts['llamacpp:prompt_tokens_total'],
+            'active':counts['llamacpp:requests_processing'],
+            'slot_active':slot_active,'task':task,'decoded':decoded}))
+        break
+    except (OSError,ValueError,IndexError,TimeoutError): continue
+else: print('{}')
+"""
+
+def publish(rows):
+    ROOT.mkdir(mode=0o755,parents=True,exist_ok=True)
+    fd,path=tempfile.mkstemp(prefix="llm-live.tmp.",dir=str(ROOT),text=True)
+    try:
+        os.fchmod(fd,0o644)
+        with os.fdopen(fd,'w') as out:
+            out.write("\033[1mLLM LIVE – KIPlex [VM 108]\033[0m\n")
+            for label,value in rows:
+                out.write("  %-34s %s\n" % (label,value))
+            out.write("\n")
+        os.replace(path,DEST)
+    finally:
+        try: os.unlink(path)
+        except FileNotFoundError: pass
+
+def fetch():
+    try:
+        vm=subprocess.run(["qm","status","108"],capture_output=True,text=True,timeout=2)
+        if "status: running" not in vm.stdout: return None
+        cmd=["ssh","-i",KEY,"-o","BatchMode=yes","-o","ConnectTimeout=2",
+             "-o","LogLevel=ERROR",HOST,"python3 -"]
+        proc=subprocess.run(cmd,input=REMOTE,capture_output=True,text=True,timeout=5)
+        if proc.returncode: return {}
+        return json.loads(proc.stdout.strip().splitlines()[-1])
+    except (subprocess.TimeoutExpired,OSError,ValueError,IndexError): return {}
+
+def main():
+    previous=None
+    while True:
+        started=time.monotonic()
+        current=fetch()
+        now=time.monotonic()
+        if current is None:
+            publish([("Status","VM 108 gestoppt")])
+            previous=None
+        elif not current:
+            publish([("Status","Keine LLM-Metriken erreichbar")])
+            previous=None
+        else:
+            active=bool(current.get("active") or current.get("slot_active"))
+            gen="Messung läuft ..."
+            prompt="Messung läuft ..."
+            if not active:
+                gen=prompt="0.0 Token/s"
+            elif previous and current["pid"]==previous[0]["pid"] and current["port"]==previous[0]["port"]:
+                old,t0=previous
+                elapsed=now-t0
+                if elapsed>0:
+                    task=current.get("task")
+                    decoded=current.get("decoded")
+                    prev_decoded=old.get("decoded")
+                    if task is not None and task==old.get("task") and isinstance(decoded,int) and isinstance(prev_decoded,int) and decoded>=prev_decoded:
+                        gen="%.1f Token/s" % ((decoded-prev_decoded)/elapsed)
+                    elif task is not None:
+                        gen="0.0 Token/s (Startphase)"
+                    elif current.get("gen") is not None and old.get("gen") is not None and current["gen"]>=old["gen"]:
+                        gen="%.1f Token/s (Zähler)" % ((current["gen"]-old["gen"])/elapsed)
+                    if current.get("prompt") is not None and old.get("prompt") is not None and current["prompt"]>=old["prompt"]:
+                        prompt="%.1f Token/s" % ((current["prompt"]-old["prompt"])/elapsed)
+            publish([("Modell",current.get("model","?")),
+                     ("Generierung (ca. 1 s)",gen),
+                     ("Prompt-Zähler (ca. 1 s)",prompt),
+                     ("Status","Anfrage aktiv" if active else "Bereit")])
+            previous=(current,now)
+        time.sleep(max(0.1,1.0-(time.monotonic()-started)))
+
+if __name__=="__main__":
+    main()
