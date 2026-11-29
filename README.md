@@ -114,6 +114,18 @@ journalctl -u augustus-temp-collector.service -n 40 --no-pager
 Der Collector wird nach Abschluss seiner Messung erneut geplant; bei SSH-Problemen kann ein Messzyklus länger dauern. Der letzte gültige Snapshot bleibt sichtbar und wird bei Überschreitung des Alterslimits als veraltet gekennzeichnet. Die Snapshot-Datei wird atomar ausgetauscht.
 
 
+## LLM Token/s (KIPlex / VM 108)
+
+Wenn ein Modell über `llama-swap` als `llama-server` in der VM 108 läuft, versucht der Collector, die Generierungsrate unter `LLM – KIPlex` anzuzeigen.
+
+Der Collector findet den Port aus der Kommandozeile des laufenden `llama-server` und fragt **direkt auf KIPlex** dessen `http://127.0.0.1:<port>/metrics` ab. Er benutzt dafür den bereits vorhandenen SSH-Zugang zu `martin@192.168.10.68` und startet **kein** Modell. `llama-swap`-Routen wie `/upstream` werden bewusst nicht aufgerufen.
+
+Der llama.cpp-Server muss mit `--metrics` gestartet werden (standardmässig deaktiviert). In der bestehenden llama-swap-Modellkonfiguration `--metrics` in die jeweilige Server-Startkommandozeile aufnehmen; danach die Modellinstanz kontrolliert neu starten. Keine neue API-Berechtigung oder Freigabe nach aussen ist nötig.
+
+Der Monitor berechnet **Ausgabe-Token/s über das letzte Messintervall** aus `llamacpp:tokens_predicted_total`; das ist weder der Prompt-/Prefill-Durchsatz noch eine Benchmarkzahl. Die erste Messung nach Start oder Modellwechsel liefert noch keine Rate. Bei keiner laufenden Anfrage steht 0 Token/s, sofern die Zähler verfügbar sind; während Promptverarbeitung kann die Rate ebenfalls 0 sein. `llamacpp:requests_processing` zeigt an, ob der Server eine Anfrage bearbeitet.
+
+Bei fehlendem `--metrics` erscheint eine entsprechende Warnung, ohne den restlichen Hardware-Monitor zu beeinträchtigen. Für die Kennzeichnung des Modells wird die `--alias`- oder `--model`-Option des laufenden Prozesses verwendet.
+
 ## OpenWrt SSH
 
 The default OpenWrt target is:
