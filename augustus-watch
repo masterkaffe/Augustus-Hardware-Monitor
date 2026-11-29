@@ -17,6 +17,8 @@ last_signature=""
 last_stale=""
 while :; do
     signature=$(stat -c '%i:%y' "$CACHE" 2>/dev/null) || signature="missing"
+    live_signature=$(stat -c '%i:%y' /run/augustus-temp/llm-live 2>/dev/null) || live_signature="missing"
+    signature="$signature|$live_signature"
     stale=0
     if [[ "$signature" != "missing" ]]; then
         timestamp=$(stat -c '%Y' "$CACHE" 2>/dev/null) || timestamp=0
