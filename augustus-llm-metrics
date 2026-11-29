@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# Collect read-only llama.cpp metrics from the active KIPlex guest.
+# Errors must not stop the remaining hardware monitor.
+set -u
+
+GPUHOST="${1:?GPU host required}"
+GPU_KEY="${2:?SSH key required}"
+STATE_DIR="${3:?State directory required}"
+STATE="$STATE_DIR/llm-tokens.state"
+
+printf '\033[1mLLM – KIPlex [VM 108]\033[0m\n'
+
+REMOTE=$(timeout -k 2s 5s ssh -i "$GPU_KEY" \
+    -o BatchMode=yes -o ConnectTimeout=2 -o LogLevel=ERROR \
+    "$GPUHOST" 'LC_ALL=C bash -s' 2>/dev/null <<'REMOTE_SCRIPT'
+while IFS= read -r line; do
+    case "$line" in
+        *'/llama-server '*|*' llama-server '*) ;;
+        *) continue ;;
+    esac
+    pid=${line%% *}
+    cmd=${line#* }
+    port=$(printf '%s\n' "$cmd" | awk '{for(i=1;i<=NF;i++) {if($i=="--port" && (i+1)<=NF) {print $(i+1);exit}; if($i ~ /^--port=/) {split($i,a,"=");print a[2];exit}}}')
+    [[ "$port" =~ ^[0-9]+$ ]] || continue
+    (( port > 0 && port <= 65535 )) || continue
+    metrics=$(curl -fsS --connect-timeout 1 --max-time 2 "http://127.0.0.1:$port/metrics" 2>/dev/null) || continue
+    values=$(printf '%s\n' "$metrics" | awk '
+        $1=="llamacpp:tokens_predicted_total" && $2 ~ /^[0-9]+([.][0-9]+)?$/ {tokens=$2; found=1}
+        $1=="llamacpp:requests_processing" && $2 ~ /^[0-9]+([.][0-9]+)?$/ {active=$2}
+        END {if(found) printf "%.0f|%.0f", tokens, active}
+    ')
+    [[ -n "$values" ]] || continue
+    model=$(printf '%s\n' "$cmd" | awk '{for(i=1;i<=NF;i++) {if($i=="--alias" && (i+1)<=NF) {print $(i+1);exit}; if($i=="--model" && (i+1)<=NF) {print $(i+1);exit}}}')
+    model=${model##*/}
+    [[ -n "$model" ]] || model="llama.cpp"
+    printf 'OK|%s|%s|%s|%s\n' "$pid" "$port" "$values" "$model"
+    exit 0
+done < <(ps -eo pid=,args=)
+printf 'NO_METRICS\n'
+REMOTE_SCRIPT
+)
+
+REMOTE=${REMOTE%%$'\n'*}
+if [[ "$REMOTE" != OK\|* ]]; then
+    if [[ "$REMOTE" == NO_METRICS ]]; then
+        echo '  Kein Modell mit aktivierten llama.cpp-Metriken gefunden'
+    else
+        echo '  LLM-Abfrage nicht erreichbar'
+    fi
+    exit 0
+fi
+
+IFS='|' read -r _ PID PORT TOKENS BUSY MODEL <<< "$REMOTE"
+if [[ ! "$PID" =~ ^[0-9]+$ || ! "$PORT" =~ ^[0-9]+$ || ! "$TOKENS" =~ ^[0-9]+$ ]]; then
+    echo '  Ungültige LLM-Metriken'
+    exit 0
+fi
+
+printf '  %-34s %s\n' 'Modell' "$MODEL"
+NOW=$(date +%s%3N)
+RATE='erste Messung ...'
+if [[ -r "$STATE" ]]; then
+    read -r PREV_PID PREV_PORT PREV_TOKENS PREV_TIME < "$STATE"
+    if [[ "$PREV_PID" == "$PID" && "$PREV_PORT" == "$PORT" &&
+          "$PREV_TOKENS" =~ ^[0-9]+$ && "$PREV_TIME" =~ ^[0-9]+$ ]]; then
+        ELAPSED=$((NOW-PREV_TIME))
+        DELTA=$((TOKENS-PREV_TOKENS))
+        if (( ELAPSED > 0 && DELTA >= 0 )); then
+            RATE=$(awk -v n="$DELTA" -v ms="$ELAPSED" 'BEGIN {printf "%.1f Token/s",n*1000/ms}')
+        fi
+    fi
+fi
+printf '%s %s %s %s\n' "$PID" "$PORT" "$TOKENS" "$NOW" > "$STATE"
+printf '  %-34s %s\n' 'Generierung (Messintervall)' "$RATE"
+if [[ "$BUSY" =~ ^[0-9]+$ ]] && (( BUSY > 0 )); then
+    printf '  %-34s %s\n' 'Status' 'Anfrage aktiv'
+else
+    printf '  %-34s %s\n' 'Status' 'Bereit / keine Anfrage'
+fi
