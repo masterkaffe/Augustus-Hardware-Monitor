@@ -114,17 +114,25 @@ journalctl -u augustus-temp-collector.service -n 40 --no-pager
 Der Collector wird nach Abschluss seiner Messung erneut geplant; bei SSH-Problemen kann ein Messzyklus länger dauern. Der letzte gültige Snapshot bleibt sichtbar und wird bei Überschreitung des Alterslimits als veraltet gekennzeichnet. Die Snapshot-Datei wird atomar ausgetauscht.
 
 
-## LLM Token/s (KIPlex / VM 108)
+## LLM Live-Token/s (KIPlex / VM 108)
 
-Wenn ein Modell über `llama-swap` als `llama-server` in der VM 108 läuft, versucht der Collector, die Generierungsrate unter `LLM – KIPlex` anzuzeigen.
+Ein separater systemd-Dienst `augustus-llm-live.service` liest ungefähr einmal pro Sekunde die Metriken des **bereits laufenden** `llama-server` in KIPlex (VM 108). Er verwendet den vorhandenen SSH-Schlüssel und startet weder Modelle noch Anfragen. Die LLM-Daten stehen unter `/run/augustus-temp/llm-live` und werden atomar aktualisiert.
 
-Der Collector findet den Port aus der Kommandozeile des laufenden `llama-server` und fragt **direkt auf KIPlex** dessen `http://127.0.0.1:<port>/metrics` ab. Er benutzt dafür den bereits vorhandenen SSH-Zugang zu `martin@192.168.10.68` und startet **kein** Modell. `llama-swap`-Routen wie `/upstream` werden bewusst nicht aufgerufen.
+`augustus-watch` aktualisiert die Anzeige, sobald der Hardware-Snapshot **oder** die LLM-Live-Datei erneuert wird. Beliebig viele Konsolen lesen diese Dateien, ohne eigene SSH-Verbindungen zur LLM-VM aufzubauen.
 
-Der llama.cpp-Server muss mit `--metrics` gestartet werden (standardmässig deaktiviert). In der bestehenden llama-swap-Modellkonfiguration `--metrics` in die jeweilige Server-Startkommandozeile aufnehmen; danach die Modellinstanz kontrolliert neu starten. Keine neue API-Berechtigung oder Freigabe nach aussen ist nötig.
+**Generierung (ca. 1 s):** Wird bevorzugt aus `GET /slots` und der Änderung von `next_token.n_decoded` bei derselben aktiven Anfrage berechnet. Das ist eine kurze Intervallmessung, keine mathematisch punktgenaue Instantangeschwindigkeit. Falls Slot-Daten fehlen, dient die Änderung des kumulierten `llamacpp:tokens_predicted_total` als gekennzeichnete Fallback-Schätzung.
 
-Der Monitor berechnet **Ausgabe-Token/s über das letzte Messintervall** aus `llamacpp:tokens_predicted_total`; das ist weder der Prompt-/Prefill-Durchsatz noch eine Benchmarkzahl. Die erste Messung nach Start oder Modellwechsel liefert noch keine Rate. Bei keiner laufenden Anfrage steht 0 Token/s, sofern die Zähler verfügbar sind; während Promptverarbeitung kann die Rate ebenfalls 0 sein. `llamacpp:requests_processing` zeigt an, ob der Server eine Anfrage bearbeitet.
+**Prompt-Zähler (ca. 1 s):** Wird aus `llamacpp:prompt_tokens_total` berechnet. Je nach llama.cpp-Version werden diese Zähler nicht während der Prompt-Verarbeitung, sondern erst später aktualisiert; deshalb ist die Anzeige **nicht garantiert eine Live-Prefill-Geschwindigkeit**.
 
-Bei fehlendem `--metrics` erscheint eine entsprechende Warnung, ohne den restlichen Hardware-Monitor zu beeinträchtigen. Für die Kennzeichnung des Modells wird die `--alias`- oder `--model`-Option des laufenden Prozesses verwendet.
+`llama-server` benötigt `--metrics`; die Slot-API `/slots` ist normalerweise bereits aktiviert. Ohne aktives Modell oder bei SSH-Ausfall erscheint ein Status statt eines erfundenen Werts.
+
+Prüfen:
+
+```bash
+systemctl status augustus-llm-live.service
+cat /run/augustus-temp/llm-live
+augustus-watch
+```
 
 ## OpenWrt SSH
 
