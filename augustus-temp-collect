@@ -511,7 +511,51 @@ else
 fi
 REMOTE_LLM
 )
-    LLM_REMOTE="${LLM_REMOTE%%
+    LLM_REMOTE="${LLM_REMOTE%%$'\n'*}"
+
+    if [[ "$LLM_REMOTE" == OK\|* ]]; then
+        IFS='|' read -r _ LLM_PORT LLM_TOKENS LLM_BUSY LLM_MODEL <<< "$LLM_REMOTE"
+        if [[ "$LLM_PORT" =~ ^[0-9]+$ && "$LLM_TOKENS" =~ ^[0-9]+$ ]]; then
+            printf "  %-34s %s\n" "Modell" "${LLM_MODEL:0:58}"
+            LLM_NOW=$(date +%s%3N)
+            LLM_RATE=""
+            if [[ -r "$LLM_STATE" ]]; then
+                read -r OLD_LLM_PORT OLD_LLM_TOKENS OLD_LLM_TIME < "$LLM_STATE"
+                if [[ "$OLD_LLM_PORT" == "$LLM_PORT" &&
+                      "$OLD_LLM_TOKENS" =~ ^[0-9]+$ &&
+                      "$OLD_LLM_TIME" =~ ^[0-9]+$ ]]; then
+                    DT=$((LLM_NOW - OLD_LLM_TIME))
+                    DN=$((LLM_TOKENS - OLD_LLM_TOKENS))
+                    if (( DT > 0 && DN >= 0 )); then
+                        LLM_RATE=$(awk -v n="$DN" -v t="$DT" 'BEGIN {printf "%.1f", n*1000/t}')
+                    fi
+                fi
+            fi
+            printf '%s %s %s\n' "$LLM_PORT" "$LLM_TOKENS" "$LLM_NOW" > "$LLM_STATE"
+            if [[ -z "$LLM_RATE" ]]; then
+                printf "  %-34s %s\n" "Token/s (Messintervall)" "erste Messung ..."
+            else
+                printf "  %-34s %6.1f Token/s\n" "Token/s (Messintervall)" "$LLM_RATE"
+            fi
+            if [[ "$LLM_BUSY" =~ ^[0-9]+$ ]] && (( LLM_BUSY > 0 )); then
+                printf "  %-34s %s\n" "Status" "Anfrage aktiv"
+            else
+                printf "  %-34s %s\n" "Status" "Bereit / keine Anfrage"
+            fi
+        else
+            echo -e "  ${YELLOW}LLM-Metriken ungültig${RESET}"
+        fi
+    elif [[ "$LLM_REMOTE" == "NO_METRICS" ]]; then
+        echo -e "  ${YELLOW}Token/s nicht verfügbar: llama.cpp --metrics prüfen${RESET}"
+    elif [[ "$LLM_REMOTE" == "NO_SERVER" ]]; then
+        echo "  Kein llama.cpp-Modell geladen"
+    else
+        echo -e "  ${YELLOW}LLM-Abfrage nicht erreichbar${RESET}"
+    fi
+    echo
+fi
+
+# NVMe temperatures
 echo -e "${BOLD}NVMe${RESET}"
 
 print_nvme() {
