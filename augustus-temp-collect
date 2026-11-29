@@ -451,14 +451,6 @@ if [[ "$GPU_VM" == "108" || "$GPUHOST" == "martin@192.168.10.68" ]]; then
     echo
 fi
 
-# LLM telemetry is isolated from the hardware collector; failures cannot
-# interrupt the remaining temperatures, disk/network rates or fan readings.
-if [[ "$GPU_VM" == "108" || "$GPUHOST" == "martin@192.168.10.68" ]]; then
-    /usr/local/sbin/augustus-llm-metrics "$GPUHOST" "$GPU_KEY" "$STATE_DIR" ||
-        echo "  LLM-Abfrage nicht verfügbar"
-    echo
-fi
-
 # NVMe temperatures
 echo -e "${BOLD}NVMe${RESET}"
 
