@@ -22,7 +22,7 @@ fi
 LIVE="/run/augustus-temp/llm-live"
 if [[ -s "$LIVE" ]]; then
     awk -v llm="$LIVE" '
-        /^NVMe$/ && !inserted {
+        index($0, "\033[1mNVMe") && !inserted {
             while ((getline line < llm) > 0) print line
             close(llm)
             inserted=1
