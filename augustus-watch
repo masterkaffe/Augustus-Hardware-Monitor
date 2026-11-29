@@ -1,38 +1,76 @@
 #!/usr/bin/env bash
-# Event-aware snapshot viewer: redraw only when the collector publishes new data.
-# No additional sensor/SSH requests, no inotify-tools dependency.
+# Update only changed terminal rows; hardware/LLM snapshots are read-only.
 set -u
 
 CACHE="/run/augustus-temp/snapshot"
+LIVE="/run/augustus-temp/llm-live"
 VIEWER="/usr/local/bin/augustus-temp"
 POLL_SECONDS="${AUGUSTUS_WATCH_POLL:-1}"
 MAX_AGE="${AUGUSTUS_MAX_AGE:-45}"
 
 if [[ "${1:-}" != "--loop" ]]; then
-    # The 24h cap applies only to this terminal, not to the central collector.
-    exec timeout --signal=TERM --kill-after=2s 24h "$0" --loop
+    exec timeout --signal=TERM --kill-after=3s 24h "$0" --loop
 fi
 
-last_signature=""
-last_stale=""
+if [[ ! -t 1 ]]; then
+    echo 'augustus-watch benötigt ein interaktives Terminal.' >&2
+    exit 1
+fi
+
+cleanup() {
+    printf '\033[0m\033[?7h\033[?25h\033[?1049l'
+}
+trap cleanup EXIT
+trap 'exit 0' INT TERM HUP
+
+# Alternate screen: previous terminal content returns on Ctrl+C.
+# No automatic wrapping: long monitor rows cannot scroll the viewport.
+printf '\033[?1049h\033[?25l\033[?7l\033[2J'
+
+last_signature=''
+last_stale=''
+last_size=''
+previous=()
+
 while :; do
-    hardware_signature=$(stat -c '%i:%y' "$CACHE" 2>/dev/null) || hardware_signature="missing"
-    live_signature=$(stat -c '%i:%y' /run/augustus-temp/llm-live 2>/dev/null) || live_signature="missing"
+    hardware_signature=$(stat -c '%i:%y' "$CACHE" 2>/dev/null) || hardware_signature='missing'
+    live_signature=$(stat -c '%i:%y' "$LIVE" 2>/dev/null) || live_signature='missing'
     signature="$hardware_signature|$live_signature"
+
     stale=0
-    if [[ "$hardware_signature" != "missing" ]]; then
+    if [[ "$hardware_signature" != 'missing' ]]; then
         timestamp=$(stat -c '%Y' "$CACHE" 2>/dev/null) || timestamp=0
         age=$(( $(date +%s) - timestamp ))
         if (( age > MAX_AGE )); then stale=1; fi
     fi
 
-    # A new snapshot, first load, or transition to stale data triggers a redraw.
+    rows=$(tput lines 2>/dev/null || printf '40')
+    cols=$(tput cols 2>/dev/null || printf '100')
+    [[ "$rows" =~ ^[0-9]+$ ]] || rows=40
+    [[ "$cols" =~ ^[0-9]+$ ]] || cols=100
+    (( rows > 0 )) || rows=40
+    size="$rows:$cols"
+    if [[ "$size" != "$last_size" ]]; then
+        printf '\033[2J'
+        previous=()
+        last_size="$size"
+        last_signature=''
+    fi
+
     if [[ "$signature" != "$last_signature" || "$stale" != "$last_stale" ]]; then
-        printf '\033[H\033[2J'
-        "$VIEWER"
+        mapfile -t current < <("$VIEWER")
+        count=${#current[@]}
+        (( ${#previous[@]} > count )) && count=${#previous[@]}
+        (( count > rows )) && count=$rows
+        for ((i=0; i<count; i++)); do
+            new_line="${current[i]-}"
+            if [[ "$new_line" != "${previous[i]-}" ]]; then
+                printf '\033[%d;1H\033[2K%s\033[0m' "$((i+1))" "$new_line"
+            fi
+        done
+        previous=("${current[@]}")
         last_signature="$signature"
         last_stale="$stale"
     fi
-
     sleep "$POLL_SECONDS"
 done
