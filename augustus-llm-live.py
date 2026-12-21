@@ -68,77 +68,23 @@ for path in glob.glob('/proc/[0-9]*/cmdline'):
         errors.append(type(exc).__name__+': '+str(exc)[:80])
         continue
 else:
-    # Read-only proxy status: /comfyui/queue is explicitly whitelisted
-    # for GET and returns 503 while ComfyUI is inactive or switching.
-    proxy_result=None
+    # The authenticated exporter runs on plex. The SSH user reads only
+    # sanitized, non-secret status; no API key is passed to augustus.
     try:
-        req=urllib.request.Request(
-            'http://127.0.0.1:8081/comfyui/queue',
-            headers={'Accept':'application/json'},method='GET')
-        with urllib.request.urlopen(req,timeout=1.2) as response:
-            queue=json.load(response)
-        if isinstance(queue,dict):
-            running=queue.get('queue_running')
-            pending=queue.get('queue_pending')
-            if isinstance(running,list) and isinstance(pending,list):
-                job=''
-                if running and isinstance(running[0],list) and len(running[0])>1:
-                    job=str(running[0][1])[:12]
-                proxy_result={'mode':'comfy','port':8081,
-                              'running':len(running),'pending':len(pending),'job':job}
-            else:
-                proxy_result={'mode':'proxy_unknown','detail':'Unbekanntes Queue-Format'}
-    except urllib.error.HTTPError as exc:
-        detail=exc.read(160).decode('utf8','replace').strip()
-        if exc.code==503 and 'inactive' in detail.lower():
-            proxy_result={'mode':'comfy_inactive'}
-        elif exc.code==503:
-            proxy_result={'mode':'comfy_switching','detail':detail[:80]}
+        with open('/run/augustus-ki/status.json','r',encoding='utf8') as fp:
+            status=json.load(fp)
+        if not isinstance(status,dict) or not isinstance(status.get('mode'),str):
+            raise ValueError('Ungültige Exportdatei')
+        import time
+        sampled=float(status.get('sampled_at',0))
+        if time.time()-sampled > 12 or sampled > time.time()+5:
+            print(json.dumps({'mode':'proxy_unknown','detail':'Exporter-Daten veraltet'}))
         else:
-            proxy_result={'mode':'proxy_unknown',
-                          'detail':'HTTP %d %s' % (exc.code,detail[:60])}
-    except (OSError,ValueError,TimeoutError) as exc:
-        proxy_error=type(exc).__name__+': '+str(exc)[:70]
-    if proxy_result is not None:
-        print(json.dumps(proxy_result))
-    else:
-        # Fallback for direct installations not using gpu-queue.
-        candidate_ports=[8188]
-        comfy_detected=False
-        for proc in glob.glob('/proc/[0-9]*/cmdline'):
-            try:
-                with open(proc,'rb') as fp:
-                    parts=[p.decode('utf8','replace') for p in fp.read().split(b'\x00') if p]
-                joined=' '.join(parts).lower()
-                if ('comfyui' not in joined and 'comfy' not in joined) or not parts:
-                    continue
-                comfy_detected=True
-                port=int(flag(parts,'--port','8188'))
-                if 1 <= port <= 65535 and port not in candidate_ports:
-                    candidate_ports.insert(0,port)
-            except (OSError,ValueError):
-                continue
-        for port in candidate_ports[:5]:
-            try:
-                with urllib.request.urlopen('http://127.0.0.1:%d/queue' % port,timeout=0.8) as resp:
-                    queue=json.load(resp)
-                running=queue.get('queue_running') if isinstance(queue,dict) else None
-                pending=queue.get('queue_pending') if isinstance(queue,dict) else None
-                if not isinstance(running,list) or not isinstance(pending,list):
-                    continue
-                job=''
-                if running and isinstance(running[0],list) and len(running[0])>1:
-                    job=str(running[0][1])[:12]
-                print(json.dumps({'mode':'comfy','port':port,'running':len(running),
-                                  'pending':len(pending),'job':job}))
-                break
-            except (OSError,ValueError,TypeError):
-                continue
-        else:
-            if comfy_detected:
-                print(json.dumps({'mode':'comfy_unknown','detail':'ComfyUI-Prozess erkannt, Queue nicht erreichbar'}))
-            else:
-                print(json.dumps({'mode':'proxy_unreachable','detail':proxy_error}))
+            print(json.dumps({k:v for k,v in status.items()
+                if k in ('mode','detail','port','running','pending','job')}))
+    except (OSError,ValueError,TypeError) as exc:
+        print(json.dumps({'mode':'proxy_unreachable',
+                          'detail':'Plex-Status-Exporter: '+type(exc).__name__}))
 
 """
 
