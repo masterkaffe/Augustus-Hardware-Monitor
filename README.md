@@ -126,7 +126,19 @@ Ein separater systemd-Dienst `augustus-llm-live.service` liest ungefähr einmal 
 
 `llama-server` benötigt `--metrics`; die Slot-API `/slots` ist normalerweise bereits aktiviert. Ohne aktives Modell oder bei SSH-Ausfall erscheint ein Status statt eines erfundenen Werts.
 
-ComfyUI: Falls `llama-server` keine nutzbaren Metriken liefert, prüft der Sampler **zuerst den GPU-Queue-Proxy auf `127.0.0.1:8081/comfyui/queue` per GET**. Dieser Lesezugriff ist im vorhandenen Proxy explizit freigeschaltet und löst keine neue Generierung aus. HTTP 503 wird als ComfyUI inaktiv beziehungsweise GPU-Umschaltung ausgewiesen. Nur wenn der GPU-Queue-Proxy nicht erreichbar ist, erfolgt ein Fallback auf die lokale ComfyUI-Queue über `GET /queue` (Port 8188 beziehungsweise erkannte Prozess-Ports). Bei erkannter Queue zeigt er `ComfyUI rendert`, aktive/wartende Jobs und eine gekürzte Job-ID an. Die Statusanzeige ist bewusst unabhängig von Token/s, denn ComfyUI generiert Bilder/Videos, keine LLM-Ausgabetokens. Prozentualer Renderfortschritt wird hier **nicht** behauptet; dafür wären weitere ComfyUI-Events notwendig. Wenn ComfyUI in einer anderen VM oder hinter einem Proxy ohne lokale Queue-API läuft, bleibt die Erkennung vorerst eingeschränkt.
+**ComfyUI über GPU-Queue (authentifiziert):** Auf `plex` wird der zusätzliche Dienst `augustus-plex-status-export.service` installiert. Er verwendet ausschliesslich auf `plex` den systemd-`EnvironmentFile=/etc/llama-swap/llama-swap.env` mit `LLAMA_SWAP_API_KEY` und sendet `GET http://127.0.0.1:8081/comfyui/queue` mit Bearer-Authentifizierung. Aus der Antwort speichert er **nur** Status, aktive/wartende Jobzahlen, gekürzte Job-ID und Zeitstempel unter `/run/augustus-ki/status.json`. Kein Token erscheint in der Statusdatei oder auf `augustus`; nur der bereits autorisierte Benutzer `martin` kann über SSH die Datei auslesen. `GPU-Queue` und `llama-swap` werden nicht konfiguriert oder neu gestartet.
+
+Installation auf `plex` (aus dem Repository):
+
+```bash
+sudo ./install-plex-status.sh
+systemctl status augustus-plex-status-export.service --no-pager
+cat /run/augustus-ki/status.json
+```
+
+Anschliessend auf `augustus`: `git pull --ff-only && sudo ./install.sh`. Der vorhandene `augustus-llm-live.service` liest die Statusdatei bei fehlenden aktiven llama.cpp-Metriken. `HTTP 503 ComfyUI inactive` wird als Inaktivität gekennzeichnet; `HTTP 503 GPU busy` als Umschaltung. Es werden keine Modelle gestartet oder Jobs eingereiht.
+
+Die ComfyUI-Anzeige zeigt Queue-Zahlen, aber **keinen echten Prozent-Fortschritt**; der wäre nur durch zusätzliche ComfyUI-Events zu bestimmen. Die Status-Datei ist für lokale Benutzer lesbar und enthält daher bewusst weder Eingabetexte noch komplette Workflows oder API-Schlüssel.
 
 Prüfen:
 
