@@ -232,6 +232,7 @@ def main():
             else:
                 status="ComfyUI bereit / Leerlauf"
             rows=[("Status",status),
+                  ("Sampling","– (keine Progress-Events)" if running else "–"),
                   ("ComfyUI-Warteschlange","%d aktiv / %d wartend" % (running,pending)),
                   ("Diagnose","Queue über Port %s (lesend)" % current.get("port","?"))]
             if current.get("job"):
