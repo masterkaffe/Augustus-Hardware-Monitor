@@ -126,6 +126,8 @@ Ein separater systemd-Dienst `augustus-llm-live.service` liest ungefähr einmal 
 
 `llama-server` benötigt `--metrics`; die Slot-API `/slots` ist normalerweise bereits aktiviert. Ohne aktives Modell oder bei SSH-Ausfall erscheint ein Status statt eines erfundenen Werts.
 
+ComfyUI: Falls `llama-server` nicht erreichbar ist, prüft der Sampler zusätzlich die lokale ComfyUI-Queue über `GET /queue` (standardmässig Port 8188, weitere Ports aus laufenden Comfy-Prozessen). Bei erkannter Queue zeigt er `ComfyUI rendert`, aktive/wartende Jobs und eine gekürzte Job-ID an. Die Statusanzeige ist bewusst unabhängig von Token/s, denn ComfyUI generiert Bilder/Videos, keine LLM-Ausgabetokens. Prozentualer Renderfortschritt wird hier **nicht** behauptet; dafür wären weitere ComfyUI-Events notwendig. Wenn ComfyUI in einer anderen VM oder hinter einem Proxy ohne lokale Queue-API läuft, bleibt die Erkennung vorerst eingeschränkt.
+
 Prüfen:
 
 ```bash
