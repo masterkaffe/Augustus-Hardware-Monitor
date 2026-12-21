@@ -68,7 +68,41 @@ for path in glob.glob('/proc/[0-9]*/cmdline'):
         errors.append(type(exc).__name__+': '+str(exc)[:80])
         continue
 else:
-    print(json.dumps({'error':'; '.join(errors[-2:]) if errors else 'Kein passender llama-server-Prozess gefunden'}))
+    # ComfyUI is a different GPU workload: no llama.cpp token counters.
+    # Probe the local read-only queue API and show real jobs, not invented progress.
+    candidate_ports=[8188]
+    for proc in glob.glob('/proc/[0-9]*/cmdline'):
+        try:
+            with open(proc,'rb') as fp:
+                parts=[p.decode('utf8','replace') for p in fp.read().split(b'\\x00') if p]
+            joined=' '.join(parts).lower()
+            if ('comfyui' not in joined and 'comfy' not in joined) or not parts:
+                continue
+            port=int(flag(parts,'--port','8188'))
+            if 1 <= port <= 65535 and port not in candidate_ports:
+                candidate_ports.insert(0,port)
+        except (OSError,ValueError):
+            pass
+    for port in candidate_ports[:5]:
+        try:
+            with urllib.request.urlopen('http://127.0.0.1:%d/queue' % port,timeout=0.8) as resp:
+                queue=json.load(resp)
+            if not isinstance(queue,dict) or 'queue_running' not in queue:
+                continue
+            running=queue.get('queue_running') or []
+            pending=queue.get('queue_pending') or []
+            if not isinstance(running,list) or not isinstance(pending,list):
+                continue
+            job=''
+            if running and isinstance(running[0],list) and len(running[0])>1:
+                job=str(running[0][1])[:12]
+            print(json.dumps({'mode':'comfy','port':port,'running':len(running),
+                              'pending':len(pending),'job':job}))
+            break
+        except (OSError,ValueError,TypeError):
+            continue
+    else:
+        print(json.dumps({'error':'; '.join(errors[-2:]) if errors else 'Kein llama-server und keine ComfyUI-Queue gefunden'}))
 """
 
 def publish(rows):
@@ -117,8 +151,24 @@ def main():
             publish([("Status","VM 108 gestoppt")])
             previous=None
         elif not current or current.get("error"):
-            publish([("Status","Keine LLM-Metriken erreichbar"),
+            publish([("Status","Keine KI-Metriken erreichbar"),
                      ("Diagnose",str(current.get("error","Leere Antwort"))[:110])])
+            previous=None
+        elif current.get("mode")=="comfy":
+            running=int(current.get("running",0))
+            pending=int(current.get("pending",0))
+            if running:
+                status="ComfyUI rendert (%d Job%s)" % (running,"s" if running!=1 else "")
+            elif pending:
+                status="ComfyUI: Aufträge warten"
+            else:
+                status="ComfyUI bereit / Leerlauf"
+            rows=[("Status",status),
+                  ("ComfyUI-Warteschlange","%d aktiv / %d wartend" % (running,pending)),
+                  ("Diagnose","LLM pausiert; ComfyUI-Port %s" % current.get("port","?"))]
+            if current.get("job"):
+                rows.insert(2,("Job-ID",str(current["job"])))
+            publish(rows)
             previous=None
         else:
             active=bool(current.get("active") or current.get("slot_active"))
