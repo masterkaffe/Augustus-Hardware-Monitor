@@ -76,7 +76,8 @@ for path in glob.glob('/proc/[0-9]*/cmdline'):
                     break
         except (OSError,ValueError,TypeError,KeyError): pass
         model=flag(args,'--alias',os.path.basename(flag(args,'--model','llama.cpp')))
-        print(json.dumps({'pid':pid,'port':port,'model':model[:80],
+        gpu=not (flag(args,'--device')=='none' or flag(args,'--n-gpu-layers')=='0' or model.endswith('-cpu'))
+        print(json.dumps({'pid':pid,'port':port,'model':model[:80],'gpu':gpu,
             'gen':counts['llamacpp:tokens_predicted_total'],
             'prompt':counts['llamacpp:prompt_tokens_total'],
             'active':counts['llamacpp:requests_processing'],
@@ -143,12 +144,7 @@ else:
 
 """
 
-def publish(rows, cpu=None):
-    if isinstance(cpu,dict):
-        rows=list(rows)
-        rows.append(("LLM CPU",cpu.get("model","?")))
-        rows.append(("CPU-Status",cpu.get("status","Unbekannt")))
-        rows.append(("CPU Token/s",cpu.get("rate","Nicht verfügbar")))
+def publish(rows):
     ROOT.mkdir(mode=0o755,parents=True,exist_ok=True)
     fd,path=tempfile.mkstemp(prefix="llm-live.tmp.",dir=str(ROOT),text=True)
     try:
@@ -196,50 +192,36 @@ def main():
         started=time.monotonic()
         current=fetch()
         now=time.monotonic()
+        cpu=current.get("cpu_info") if isinstance(current,dict) else None
+
+        status="Kein KI-Dienst erreichbar"
+        model="–"
+        device="–"
+        speed="–"
+
         if current is None:
-            publish([("Status","VM 108 gestoppt")])
+            status="VM 108 gestoppt"
             previous=None
-        elif current.get("mode")=="auth_error":
-            publish([("GPU-Queue","Authentifizierung fehlgeschlagen"),
-                     ("Diagnose",current.get("detail","API-Key nicht lesbar")[:100])], current.get("cpu_info"))
-            previous=None
-        elif current.get("mode")=="comfy_inactive":
-            publish([("GPU-Queue","Erreichbar"),
-                     ("ComfyUI","Nicht aktiv"),
-                     ("Status","Kein ComfyUI-Renderjob aktiv"),
-                     ("Diagnose","GPU-Queue meldet ComfyUI inactive")], current.get("cpu_info"))
+        elif current.get("mode")=="comfy" and int(current.get("running",0))>0:
+            jobs=int(current["running"])
+            status="ComfyUI rendert (%d Job%s)" % (jobs,"s" if jobs!=1 else "")
+            model="ComfyUI (Workflow)"
+            device="GPU – aktiv"
+            speed="– it/s (nicht verfügbar)"
             previous=None
         elif current.get("mode")=="comfy_switching":
-            publish([("GPU-Queue","Erreichbar"),
-                     ("Status","GPU-Umschaltung / beschäftigt"),
-                     ("Diagnose",current.get("detail","HTTP 503")[:100])], current.get("cpu_info"))
+            status="GPU-Umschaltung"
+            model="ComfyUI / llama.cpp"
+            device="GPU – wechselt"
             previous=None
-        elif current.get("mode") in ("proxy_unknown","proxy_unreachable","comfy_unknown"):
-            publish([("Status","ComfyUI-Status nicht verfügbar"),
-                     ("Diagnose",current.get("detail","Queue nicht erreichbar")[:100])], current.get("cpu_info"))
-            previous=None
-        elif not current or current.get("error"):
-            publish([("Status","Keine KI-Metriken erreichbar"),
-                     ("Diagnose",str(current.get("error","Leere Antwort"))[:110])], current.get("cpu_info"))
-            previous=None
-        elif current.get("mode")=="comfy":
-            running=int(current.get("running",0))
-            pending=int(current.get("pending",0))
-            if running:
-                status="ComfyUI rendert (%d Job%s)" % (running,"s" if running!=1 else "")
-            elif pending:
-                status="ComfyUI: Aufträge warten"
-            else:
-                status="ComfyUI bereit / Leerlauf"
-            publish([("Status",status)], current.get("cpu_info"))
-            previous=None
-        else:
+        elif "pid" in current:
             active=bool(current.get("active") or current.get("slot_active"))
-            gen="Messung läuft ..."
-            prompt="Messung läuft ..."
-            if not active:
-                gen=prompt="0.0 Token/s"
-            elif previous and current["pid"]==previous[0]["pid"] and current["port"]==previous[0]["port"]:
+            status="LLM generiert" if active else "LLM bereit"
+            model=current.get("model","?")
+            gpu=bool(current.get("gpu",True))
+            device=("GPU" if gpu else "CPU")+(" – aktiv" if active else " – Server läuft")
+            speed="0.0 Token/s" if not active else "Messung läuft ..."
+            if active and previous and current["pid"]==previous[0].get("pid") and current["port"]==previous[0].get("port"):
                 old,t0=previous
                 elapsed=now-t0
                 if elapsed>0:
@@ -247,18 +229,41 @@ def main():
                     decoded=current.get("decoded")
                     prev_decoded=old.get("decoded")
                     if task is not None and task==old.get("task") and isinstance(decoded,int) and isinstance(prev_decoded,int) and decoded>=prev_decoded:
-                        gen="%.1f Token/s" % ((decoded-prev_decoded)/elapsed)
+                        speed="%.1f Token/s" % ((decoded-prev_decoded)/elapsed)
                     elif task is not None:
-                        gen="0.0 Token/s (Startphase)"
-                    elif current.get("gen") is not None and old.get("gen") is not None and current["gen"]>=old["gen"]:
-                        gen="%.1f Token/s (Zähler)" % ((current["gen"]-old["gen"])/elapsed)
-                    if current.get("prompt") is not None and old.get("prompt") is not None and current["prompt"]>=old["prompt"]:
-                        prompt="%.1f Token/s" % ((current["prompt"]-old["prompt"])/elapsed)
-            publish([("Modell",current.get("model","?")),
-                     ("Generierung (ca. 1 s)",gen),
-                     ("Prompt-Zähler (ca. 1 s)",prompt),
-                     ("Status","Anfrage aktiv" if active else "Bereit")], current.get("cpu_info"))
+                        speed="0.0 Token/s (Startphase)"
+                    elif current.get("gen") is not None and old.get("gen") is not None and current["gen"]>=old.get("gen",float("inf")):
+                        speed="%.1f Token/s (Zähler)" % ((current["gen"]-old["gen"])/elapsed)
             previous=(current,now)
+        elif isinstance(cpu,dict):
+            status="CPU-LLM bereit"
+            model=cpu.get("model","?")
+            device="CPU – "+cpu.get("status","Server läuft")
+            speed="– Token/s (--metrics aus)"
+            previous=None
+        elif current.get("mode")=="comfy" and not int(current.get("running",0)):
+            status="ComfyUI bereit / Leerlauf"
+            model="ComfyUI"
+            device="GPU – bereit"
+            speed="– it/s"
+            previous=None
+        elif current.get("mode")=="comfy_inactive":
+            status="ComfyUI inaktiv"
+            previous=None
+        elif current.get("mode")=="auth_error":
+            status="GPU-Queue: Authentifizierung fehlgeschlagen"
+            previous=None
+        elif current.get("error"):
+            status="KI-Abfrage nicht erreichbar"
+            previous=None
+        else:
+            status="KI-Status unbekannt"
+            previous=None
+
+        publish([("Status",status),
+                 ("Modell / Anwendung",model),
+                 ("Recheneinheit",device),
+                 ("Geschwindigkeit",speed)])
         time.sleep(max(0.1,1.0-(time.monotonic()-started)))
 
 if __name__=="__main__":
