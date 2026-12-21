@@ -231,13 +231,7 @@ def main():
                 status="ComfyUI: Aufträge warten"
             else:
                 status="ComfyUI bereit / Leerlauf"
-            rows=[("Status",status),
-                  ("Sampling","– (keine Progress-Events)" if running else "–"),
-                  ("ComfyUI-Warteschlange","%d aktiv / %d wartend" % (running,pending)),
-                  ("Diagnose","Queue über Port %s (lesend)" % current.get("port","?"))]
-            if current.get("job"):
-                rows.insert(2,("Job-ID",str(current["job"])))
-            publish(rows, current.get("cpu_info"))
+            publish([("Status",status)], current.get("cpu_info"))
             previous=None
         else:
             active=bool(current.get("active") or current.get("slot_active"))
