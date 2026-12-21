@@ -68,23 +68,60 @@ for path in glob.glob('/proc/[0-9]*/cmdline'):
         errors.append(type(exc).__name__+': '+str(exc)[:80])
         continue
 else:
-    # The authenticated exporter runs on plex. The SSH user reads only
-    # sanitized, non-secret status; no API key is passed to augustus.
+    # Run entirely inside plex via the existing SSH command. Never expose
+    # the key, API response body, or Authorization header in SSH output.
+    import shlex
+    key=''
     try:
-        with open('/run/augustus-ki/status.json','r',encoding='utf8') as fp:
-            status=json.load(fp)
-        if not isinstance(status,dict) or not isinstance(status.get('mode'),str):
-            raise ValueError('Ungültige Exportdatei')
-        import time
-        sampled=float(status.get('sampled_at',0))
-        if time.time()-sampled > 12 or sampled > time.time()+5:
-            print(json.dumps({'mode':'proxy_unknown','detail':'Exporter-Daten veraltet'}))
-        else:
-            print(json.dumps({k:v for k,v in status.items()
-                if k in ('mode','detail','port','running','pending','job')}))
-    except (OSError,ValueError,TypeError) as exc:
-        print(json.dumps({'mode':'proxy_unreachable',
-                          'detail':'Plex-Status-Exporter: '+type(exc).__name__}))
+        with open('/etc/llama-swap/llama-swap.env',encoding='utf8') as fp:
+            for line in fp:
+                line=line.strip()
+                if not line or line.startswith('#'):
+                    continue
+                if line.startswith('export '):
+                    line=line[7:].lstrip()
+                name,sep,value=line.partition('=')
+                if sep and name.strip()=='LLAMA_SWAP_API_KEY':
+                    parts=shlex.split(value,comments=True)
+                    key=parts[0] if len(parts)==1 else ''
+                    break
+    except (OSError,ValueError) as exc:
+        print(json.dumps({'mode':'auth_error','detail':'Key-Datei nicht lesbar'}))
+    if key:
+        req=urllib.request.Request(
+            'http://127.0.0.1:8081/comfyui/queue',
+            headers={'Authorization':'Bearer '+key, 'Accept':'application/json'},
+            method='GET')
+        try:
+            with urllib.request.urlopen(req,timeout=1.2) as response:
+                queue=json.load(response)
+            running=queue.get('queue_running') if isinstance(queue,dict) else None
+            pending=queue.get('queue_pending') if isinstance(queue,dict) else None
+            if not isinstance(running,list) or not isinstance(pending,list):
+                print(json.dumps({'mode':'proxy_unknown','detail':'Unbekanntes Queue-Format'}))
+            else:
+                job=''
+                if running and isinstance(running[0],list) and len(running[0])>1:
+                    job=str(running[0][1])[:12]
+                print(json.dumps({'mode':'comfy','port':8081,'running':len(running),
+                                  'pending':len(pending),'job':job}))
+        except urllib.error.HTTPError as exc:
+            if exc.code in (401,403):
+                print(json.dumps({'mode':'auth_error','detail':'HTTP %d: API-Key abgelehnt' % exc.code}))
+            elif exc.code==503:
+                detail=exc.read(128).decode('utf8','replace').strip()
+                if 'inactive' in detail.lower():
+                    print(json.dumps({'mode':'comfy_inactive'}))
+                else:
+                    print(json.dumps({'mode':'comfy_switching','detail':detail[:80] or 'GPU busy'}))
+            else:
+                print(json.dumps({'mode':'proxy_unknown','detail':'HTTP %d' % exc.code}))
+        except (OSError,ValueError,TypeError,TimeoutError) as exc:
+            print(json.dumps({'mode':'proxy_unreachable','detail':type(exc).__name__}))
+    elif not errors:
+        print(json.dumps({'mode':'auth_error','detail':'LLAMA_SWAP_API_KEY nicht lesbar oder leer'}))
+    else:
+        print(json.dumps({'mode':'auth_error','detail':'LLAMA_SWAP_API_KEY nicht lesbar oder leer'}))
 
 """
 
@@ -132,6 +169,10 @@ def main():
         now=time.monotonic()
         if current is None:
             publish([("Status","VM 108 gestoppt")])
+            previous=None
+        elif current.get("mode")=="auth_error":
+            publish([("GPU-Queue","Authentifizierung fehlgeschlagen"),
+                     ("Diagnose",current.get("detail","API-Key nicht lesbar")[:100])])
             previous=None
         elif current.get("mode")=="comfy_inactive":
             publish([("GPU-Queue","Erreichbar"),
