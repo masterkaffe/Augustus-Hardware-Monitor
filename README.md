@@ -130,6 +130,8 @@ Ein separater systemd-Dienst `augustus-llm-live.service` liest ungefähr einmal 
 
 **CPU-LLM parallel zur GPU:** Der Monitor erkennt separat einen CPU-only-`llama-server` (z. B. `--device none`) und zeigt dessen Modellnamen und Prozessstatus auch während eines ComfyUI-Renders. Ohne `--metrics` und zugängliche Tokenzähler wird `CPU Token/s` als nicht verfügbar angezeigt, nicht als erfundener Wert. `Sampling` steht bis zur Anbindung sicherer ComfyUI-Progress-Ereignisse auf `–`; die reine Queue-API liefert keine it/s. Vorhandene GPU-LLM-Tokenmessung bleibt erhalten.
 
+**KI LIVE: Kompakte Vier-Zeilen-Anzeige:** Die Statusanzeige passt sich an den aktiven Dienst an: ComfyUI-Rendern hat Vorrang, danach ein laufender llama.cpp-Server (GPU oder CPU), danach der CPU-LLM-Bereitschaftsstatus. Sie zeigt ausschliesslich Status, Modell/Anwendung, Recheneinheit und Geschwindigkeit. Für llama.cpp wird die vorhandene Token/s-Messung verwendet. Die ComfyUI-Queue liefert **keine it/s-Messung**; daher zeigt der Monitor hier ausdrücklich `– it/s (nicht verfügbar)` statt eines erfundenen Werts. Für den CPU-only llama-server ohne `--metrics` bleibt Token/s ebenfalls als nicht verfügbar markiert.
+
 Installieren ausschliesslich auf `augustus`: `git pull --ff-only && sudo ./install.sh`. Ein laufender ComfyUI-Job wird anhand der echten Queue-Zahlen erkannt; prozentualer Fortschritt wird nicht geschätzt. Es wird kein zusätzlicher Dienst auf `plex` gestartet.
 
 Prüfen:
