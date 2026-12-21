@@ -71,6 +71,7 @@ else:
     # ComfyUI is a different GPU workload: no llama.cpp token counters.
     # Probe the local read-only queue API and show real jobs, not invented progress.
     candidate_ports=[8188]
+    comfy_detected=False
     for proc in glob.glob('/proc/[0-9]*/cmdline'):
         try:
             with open(proc,'rb') as fp:
@@ -78,6 +79,7 @@ else:
             joined=' '.join(parts).lower()
             if ('comfyui' not in joined and 'comfy' not in joined) or not parts:
                 continue
+            comfy_detected=True
             port=int(flag(parts,'--port','8188'))
             if 1 <= port <= 65535 and port not in candidate_ports:
                 candidate_ports.insert(0,port)
@@ -102,7 +104,10 @@ else:
         except (OSError,ValueError,TypeError):
             continue
     else:
-        print(json.dumps({'error':'; '.join(errors[-2:]) if errors else 'Kein llama-server und keine ComfyUI-Queue gefunden'}))
+        if comfy_detected:
+            print(json.dumps({'mode':'comfy_unknown','error':'ComfyUI-Prozess erkannt, aber /queue nicht erreichbar'}))
+        else:
+            print(json.dumps({'error':'; '.join(errors[-2:]) if errors else 'Kein llama-server und keine ComfyUI-Queue gefunden'}))
 """
 
 def publish(rows):
@@ -153,6 +158,10 @@ def main():
         elif not current or current.get("error"):
             publish([("Status","Keine KI-Metriken erreichbar"),
                      ("Diagnose",str(current.get("error","Leere Antwort"))[:110])])
+            previous=None
+        elif current.get("mode")=="comfy_unknown":
+            publish([("Status","ComfyUI-Prozess erkannt"),
+                     ("Diagnose","Queue-API nicht erreichbar; Port prüfen")])
             previous=None
         elif current.get("mode")=="comfy":
             running=int(current.get("running",0))
