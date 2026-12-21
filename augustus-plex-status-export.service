@@ -1,0 +1,24 @@
+[Unit]
+Description=Augustus read-only ComfyUI status exporter on plex
+After=network.target gpu-queue.service
+Wants=gpu-queue.service
+
+[Service]
+Type=simple
+User=martin
+Group=martin
+EnvironmentFile=/etc/llama-swap/llama-swap.env
+ExecStart=/usr/local/bin/augustus-plex-status-export.py
+RuntimeDirectory=augustus-ki
+RuntimeDirectoryMode=0755
+UMask=0022
+Restart=always
+RestartSec=3s
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target
