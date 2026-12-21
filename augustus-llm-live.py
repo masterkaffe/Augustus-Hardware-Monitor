@@ -108,7 +108,7 @@ else:
         for proc in glob.glob('/proc/[0-9]*/cmdline'):
             try:
                 with open(proc,'rb') as fp:
-                    parts=[p.decode('utf8','replace') for p in fp.read().split(b'\\x00') if p]
+                    parts=[p.decode('utf8','replace') for p in fp.read().split(b'\x00') if p]
                 joined=' '.join(parts).lower()
                 if ('comfyui' not in joined and 'comfy' not in joined) or not parts:
                     continue
