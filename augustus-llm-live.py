@@ -155,13 +155,13 @@ def main():
         if current is None:
             publish([("Status","VM 108 gestoppt")])
             previous=None
-        elif not current or current.get("error"):
-            publish([("Status","Keine KI-Metriken erreichbar"),
-                     ("Diagnose",str(current.get("error","Leere Antwort"))[:110])])
-            previous=None
         elif current.get("mode")=="comfy_unknown":
             publish([("Status","ComfyUI-Prozess erkannt"),
                      ("Diagnose","Queue-API nicht erreichbar; Port prüfen")])
+            previous=None
+        elif not current or current.get("error"):
+            publish([("Status","Keine KI-Metriken erreichbar"),
+                     ("Diagnose",str(current.get("error","Leere Antwort"))[:110])])
             previous=None
         elif current.get("mode")=="comfy":
             running=int(current.get("running",0))
