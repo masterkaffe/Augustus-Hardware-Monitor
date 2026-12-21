@@ -1,7 +1,6 @@
 [Unit]
 Description=Augustus read-only ComfyUI status exporter on plex
 After=network.target gpu-queue.service
-Wants=gpu-queue.service
 
 [Service]
 Type=simple
