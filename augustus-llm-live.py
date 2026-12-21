@@ -18,6 +18,24 @@ def flag(args, key, default=''):
         if arg == key and i + 1 < len(args): return args[i+1]
         if arg.startswith(key+'='): return arg.split('=',1)[1]
     return default
+# Discover CPU-only llama.cpp independently of the GPU/Comfy workload.
+cpu_info=None
+for cpu_path in glob.glob('/proc/[0-9]*/cmdline'):
+    try:
+        with open(cpu_path,'rb') as fp:
+            cpu_args=[a.decode('utf8','replace') for a in fp.read().split(b'\x00') if a]
+        if not cpu_args or os.path.basename(cpu_args[0]) != 'llama-server':
+            continue
+        cpu_alias=flag(cpu_args,'--alias',os.path.basename(flag(cpu_args,'--model','llama.cpp')))
+        cpu_only=('--device' in cpu_args and flag(cpu_args,'--device')=='none') or flag(cpu_args,'--n-gpu-layers')=='0' or cpu_alias.endswith('-cpu')
+        if not cpu_only:
+            continue
+        cpu_info={'model':cpu_alias[:60],'status':'Server läuft',
+                  'rate':'Nicht verfügbar (--metrics aus)' if '--metrics' not in cpu_args else 'Messung nicht verfügbar'}
+        break
+    except (OSError, ValueError):
+        continue
+print(json.dumps({'cpu_info':cpu_info}))
 errors=[]
 for path in glob.glob('/proc/[0-9]*/cmdline'):
     try:
@@ -125,7 +143,12 @@ else:
 
 """
 
-def publish(rows):
+def publish(rows, cpu=None):
+    if isinstance(cpu,dict):
+        rows=list(rows)
+        rows.append(("LLM CPU",cpu.get("model","?")))
+        rows.append(("CPU-Status",cpu.get("status","Unbekannt")))
+        rows.append(("CPU Token/s",cpu.get("rate","Nicht verfügbar")))
     ROOT.mkdir(mode=0o755,parents=True,exist_ok=True)
     fd,path=tempfile.mkstemp(prefix="llm-live.tmp.",dir=str(ROOT),text=True)
     try:
@@ -157,7 +180,13 @@ def fetch():
         proc=subprocess.run(cmd,input=REMOTE,capture_output=True,text=True,timeout=5)
         if proc.returncode:
             return {"error": "SSH/Remote: "+(proc.stderr.strip() or "Exit "+str(proc.returncode))[:120]}
-        return json.loads(proc.stdout.strip().splitlines()[-1])
+        output=[json.loads(line) for line in proc.stdout.strip().splitlines() if line.strip()]
+        if not output:
+            return {"error":"Leere Antwort"}
+        current=output[-1]
+        if output and isinstance(output[0],dict) and "cpu_info" in output[0]:
+            current["cpu_info"]=output[0]["cpu_info"]
+        return current
     except (subprocess.TimeoutExpired,OSError,ValueError,IndexError) as exc:
         return {"error": type(exc).__name__+": "+str(exc)[:120]}
 
@@ -172,26 +201,26 @@ def main():
             previous=None
         elif current.get("mode")=="auth_error":
             publish([("GPU-Queue","Authentifizierung fehlgeschlagen"),
-                     ("Diagnose",current.get("detail","API-Key nicht lesbar")[:100])])
+                     ("Diagnose",current.get("detail","API-Key nicht lesbar")[:100])], current.get("cpu_info"))
             previous=None
         elif current.get("mode")=="comfy_inactive":
             publish([("GPU-Queue","Erreichbar"),
                      ("ComfyUI","Nicht aktiv"),
                      ("Status","Kein ComfyUI-Renderjob aktiv"),
-                     ("Diagnose","GPU-Queue meldet ComfyUI inactive")])
+                     ("Diagnose","GPU-Queue meldet ComfyUI inactive")], current.get("cpu_info"))
             previous=None
         elif current.get("mode")=="comfy_switching":
             publish([("GPU-Queue","Erreichbar"),
                      ("Status","GPU-Umschaltung / beschäftigt"),
-                     ("Diagnose",current.get("detail","HTTP 503")[:100])])
+                     ("Diagnose",current.get("detail","HTTP 503")[:100])], current.get("cpu_info"))
             previous=None
         elif current.get("mode") in ("proxy_unknown","proxy_unreachable","comfy_unknown"):
             publish([("Status","ComfyUI-Status nicht verfügbar"),
-                     ("Diagnose",current.get("detail","Queue nicht erreichbar")[:100])])
+                     ("Diagnose",current.get("detail","Queue nicht erreichbar")[:100])], current.get("cpu_info"))
             previous=None
         elif not current or current.get("error"):
             publish([("Status","Keine KI-Metriken erreichbar"),
-                     ("Diagnose",str(current.get("error","Leere Antwort"))[:110])])
+                     ("Diagnose",str(current.get("error","Leere Antwort"))[:110])], current.get("cpu_info"))
             previous=None
         elif current.get("mode")=="comfy":
             running=int(current.get("running",0))
@@ -207,7 +236,7 @@ def main():
                   ("Diagnose","Queue über Port %s (lesend)" % current.get("port","?"))]
             if current.get("job"):
                 rows.insert(2,("Job-ID",str(current["job"])))
-            publish(rows)
+            publish(rows, current.get("cpu_info"))
             previous=None
         else:
             active=bool(current.get("active") or current.get("slot_active"))
@@ -233,7 +262,7 @@ def main():
             publish([("Modell",current.get("model","?")),
                      ("Generierung (ca. 1 s)",gen),
                      ("Prompt-Zähler (ca. 1 s)",prompt),
-                     ("Status","Anfrage aktiv" if active else "Bereit")])
+                     ("Status","Anfrage aktiv" if active else "Bereit")], current.get("cpu_info"))
             previous=(current,now)
         time.sleep(max(0.1,1.0-(time.monotonic()-started)))
 
