@@ -128,6 +128,8 @@ Ein separater systemd-Dienst `augustus-llm-live.service` liest ungefähr einmal 
 
 **ComfyUI über GPU-Queue (authentifiziert):** Keine zusätzliche Installation auf `plex` erforderlich. Der bestehende LLM-Sampler auf `augustus` führt bereits über SSH Python auf `plex` aus. Wenn kein `llama-server` mit nutzbaren Metriken verfügbar ist, liest dieser SSH-Prozess lokal die vom Benutzer `martin` lesbare Datei `/etc/llama-swap/llama-swap.env`, extrahiert `LLAMA_SWAP_API_KEY` und fragt damit lesend `GET http://127.0.0.1:8081/comfyui/queue` mit Bearer-Authentifizierung ab. **Der API-Key wird niemals nach `augustus` übertragen** und erscheint weder in Logs noch der Statusausgabe. Angezeigt werden nur Queue-Zahlen, eine gekürzte Job-ID und Statusmeldungen. Die bestehende `gpu-queue` und `llama-swap` bleiben unverändert. Ein `HTTP 503` steht je nach Antwort für ComfyUI inaktiv oder GPU-Umschaltung. Ein `HTTP 401` wird als Authentifizierungsfehler angezeigt.
 
+**CPU-LLM parallel zur GPU:** Der Monitor erkennt separat einen CPU-only-`llama-server` (z. B. `--device none`) und zeigt dessen Modellnamen und Prozessstatus auch während eines ComfyUI-Renders. Ohne `--metrics` und zugängliche Tokenzähler wird `CPU Token/s` als nicht verfügbar angezeigt, nicht als erfundener Wert. `Sampling` steht bis zur Anbindung sicherer ComfyUI-Progress-Ereignisse auf `–`; die reine Queue-API liefert keine it/s. Vorhandene GPU-LLM-Tokenmessung bleibt erhalten.
+
 Installieren ausschliesslich auf `augustus`: `git pull --ff-only && sudo ./install.sh`. Ein laufender ComfyUI-Job wird anhand der echten Queue-Zahlen erkannt; prozentualer Fortschritt wird nicht geschätzt. Es wird kein zusätzlicher Dienst auf `plex` gestartet.
 
 Prüfen:
